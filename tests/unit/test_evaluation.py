@@ -650,4 +650,20 @@ def test_re_recording_is_refused_once_a_model_has_run_on_the_split(workspace, mo
     assert split.main(["--refingerprint", "test", "--reason", "too late"]) == 1
     assert "already has results" in capsys.readouterr().err
     assert split.main(["--refingerprint", "dev", "--reason", "x"]) == 1                  # only test splits
+
+
+def test_a_cut_short_test_run_can_be_finished_without_rerunning_finished_prs(workspace, monkeypatch, capsys):
+    split.main(["--seed", "3"])
+    ran = []
+    monkeypatch.setattr(run_eval, "run_one", lambda l, p, **kw: ran.append(l["id"]) or fake_run(l, p))
+    base = ["--split", "test", "--provider", "groq", "--final"]
+    assert run_eval.main(base) == 0
+    out = run_eval.run_dir("test", "groq")
+    victim = sorted(out.glob("*.json"))[0]
+    victim.unlink()                                        # as if the run stopped before this PR
+    ran.clear()
+    assert run_eval.main(base) == 1                        # a plain second run is still refused
+    assert "--retry-failed" in capsys.readouterr().err
+    assert run_eval.main(base + ["--retry-failed"]) == 0
+    assert ran == [victim.stem]                            # only the missing PR ran
     

@@ -96,9 +96,10 @@ def main(argv=None) -> int:
             print("test labels changed since the split was made; this is no longer an unseen set",
                   file=sys.stderr)
             return 1
-        if out.exists() and any(out.glob("*.json")) and not args.force:
-            print(f"{out} already has results; the test set is run once per provider",
-                  file=sys.stderr)
+        if out.exists() and any(out.glob("*.json")) and not args.force and not args.retry_failed:
+            print(f"{out} already has results; the test set is run once per provider. If a run was "
+                  f"cut short or some PRs failed to run, finish it with --retry-failed (PRs that "
+                  f"already have a result are never re-run).", file=sys.stderr)
             return 1
 
     labels = load_all()
@@ -120,3 +121,4 @@ def main(argv=None) -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+    
