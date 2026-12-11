@@ -35,20 +35,29 @@ If there is no concrete evidence for a finding, nothing is said. The reviewer st
 
 ## Evaluation
 
-The checks were measured on 68 real pull requests from Apache Airflow, scikit-learn and Django, split once into 34 dev PRs (used to tune prompts) and 34 sealed test PRs (run once at the end, nothing changed afterwards). Each PR is rebuilt at the commit the reviewer actually saw, and the reuse index is built at the PR's base commit. Labels come from human reviewers' own comments.
+Measured on **136 real pull requests**: 68 from Airflow, scikit-learn and Django, and 68 fresh ones from httpx, matplotlib, numpy, pandas and Flask. Each set is split once into dev PRs (used to tune prompts) and sealed test PRs (run once, nothing changed afterwards). Each PR is rebuilt at the commit the reviewer actually saw, the reuse index is built at its base commit, and labels come from human reviewers' own comments.
 
-Sealed test set, missing-tests check (the only check with enough data to rate):
+**v1, sealed original test, missing-tests check** (the only check with enough data to rate):
 
 | Model | Recall | Precision (approx.) |
 |---|---|---|
 | Groq `gpt-oss-20b` | 88% (15/17) | 71% |
 | Local Qwen | 59% (10/17) | 69% |
 
-- **Reuse** raised no false alarm on 14 quiet PRs but found only 1 of 5 expected duplicates, so it needs work.
-- **Smell** has one scorable positive in the whole set, so no recall figure is claimed.
-- Test precision is approximate (findings judged quickly, in unfamiliar codebases), every number is a single run, and 12 PRs could not be rebuilt because GitHub no longer has their commits.
+**v1 vs the v2 agent, fresh sealed test set, hosted model, missing tests** (13 PRs with a problem, 16 clean):
 
-Full tables, the debugging log (what real PRs exposed and how it was fixed), and the limitations: [`evaluation/RESULTS.md`](evaluation/RESULTS.md). To reproduce: [`evaluation/README.md`](evaluation/README.md).
+| Version | PRs caught | Precision | Silent on clean PRs | Seconds per PR |
+|---|---|---|---|---|
+| v1 pipeline | 7/13 | 47% | 10/16 | 12 |
+| agent | 7/13 | 82% | 14/16 | 68 |
+| agent + caller tracing | 8/13 | 83% | 14/16 | 53 |
+
+- The agent finds **no more problems** than the one-call pipeline, but with a capable model it keeps the same true findings and drops most false alarms, at 4 to 8 times the time. With a small local model it adds noise instead. So v1 stays the default and the agent is an opt-in precision mode.
+- The same check catches about 82% of PRs on the human-reviewed original set and about 54% on the fresh one, so expect the lower figure on new repositories.
+- **Reuse** and **smell** have too few positive cases to rate (2 and 1 on the fresh set). The smell check produced no valid finding in any sealed run and is experimental.
+- Every number is a small-set count, findings were judged by a model and then reviewed by hand, and a retried PR's result is its second attempt.
+
+Tables, the debugging log and limitations: [`evaluation/RESULTS.md`](evaluation/RESULTS.md). To reproduce: [`evaluation/README.md`](evaluation/README.md).
 
 ---
 
@@ -64,12 +73,12 @@ PR URL → fetch diff (GitHub API)
        → three checks, each prompting the LLM with the actual diff
        → evidence filter drops any finding that does not quote a line the PR adds
        → deterministic Markdown report (no LLM summarising pass)
-       → Streamlit app or command line
+       → Streamlit app, command line, or a comment on the PR
 ```
 
-The LLM is the decision-maker throughout. It runs on Groq (`openai/gpt-oss-20b`, free tier) or on a local Ollama model, switchable per run. radon computes complexity for the functions a PR touches and passes it to the smell check as a hint; the LLM still makes the call.
+The LLM is the decision-maker throughout. It runs on Groq (`openai/gpt-oss-20b`, free tier), a local Ollama model, or any OpenAI-compatible API such as Gemini, switchable per run. radon computes complexity for the functions a PR touches and passes it to the smell check as a hint; the LLM still makes the call. The report is built without an LLM on purpose: a summarising model could add claims nobody checked, which would break the evidence-only rule.
 
-The report is built without an LLM on purpose: a summarising model could add claims nobody checked, which would break the evidence-only rule.
+**v2 agent (optional).** The same checks can run as an agent: the model may read files, find tests, search the repo and trace callers before it answers, inside step, token and time budgets, using read-only tools pinned to the PR's commits. Every answer still passes the evidence filter. It exists in two equivalent forms, a plain loop and a LangGraph graph (`AGENT_ENGINE=langgraph`), and every run leaves a trace you can render with `python -m src.agent.trace_view`. It is used by the evaluation, not by the app. Design: [`docs/agent.md`](docs/agent.md).
 
 Full design: [`docs/architecture.md`](docs/architecture.md)
 
@@ -121,16 +130,23 @@ Run the offline unit tests (no keys, no GPU, no network) with `python -m pytest`
 
 > The reuse check only runs on repositories that have been indexed. On any other repo it is skipped and the report says so, rather than guessing.
 
+### Optional extras
+
+- **GitHub Action:** copy [`examples/github-action-caller.yml`](examples/github-action-caller.yml) to `.github/workflows/` in your repo, add a `GROQ_API_KEY` secret and a `rakshaka` label, then label a PR. It posts one review comment and updates it on a re-run. It reads the PR through the API and never checks out or runs the PR's code. It runs v1 and skips the reuse check (no index).
+- **Nightly job:** [`airflow/dags/pr_rakshaka_nightly.py`](airflow/dags/pr_rakshaka_nightly.py) validates the labels, runs the unit tests and refreshes the indexes. It loads in Airflow 3 and its steps are unit-tested; it has not been run on a schedule. Airflow is not needed to use anything else.
+- **Other model backends:** `--provider remote` with `REMOTE_BASE_URL`, `REMOTE_API_KEY` and `REMOTE_MODEL`. Every variable is listed in [`.env.example`](.env.example).
+
 ---
 
 ## Stack
 
-- **Groq API** (`openai/gpt-oss-20b`, free tier) and **Ollama** (local, e.g. Qwen2.5-Coder) - LLM reviewer
+- **Groq API** (`openai/gpt-oss-20b`, free tier), **Ollama** (local, e.g. Qwen2.5-Coder) and any OpenAI-compatible API (e.g. Gemini) - LLM reviewer
 - **ChromaDB** + **sentence-transformers** (all-MiniLM-L6-v2) - vector search for codebase context
 - **GitHub REST API** - PR diff fetching
 - **Streamlit** - web app
 - **radon** - complexity signals for the smell check
-- **pytest** - unit tests
+- **LangGraph** (optional) - the agent loop as a graph; **Airflow** (optional) - nightly job; **GitHub Actions** (optional) - PR comment
+- **pytest** - offline unit tests
 
 ---
 
@@ -138,23 +154,23 @@ Run the offline unit tests (no keys, no GPU, no network) with `python -m pytest`
 
 | Module | Status |
 |---|---|
-| PR ingestion (`pr_parser.py`) | v1 |
-| RAG indexer + retriever | v1 |
-| Check 1 - Missing Tests | v1 |
-| Check 2 - Possible Reuse | v1 |
-| Check 3 - Hot-path Smells | v1 |
-| Evidence aggregator (`src/llm/aggregator.py`) | v1 |
-| Report generator (`src/report/generator.py`, deterministic Markdown) | v1 |
-| Pipeline entry point (`main.py`) | v1 |
-| Streamlit UI (`app.py`) | v1 |
-| Evaluation on real PRs (`evaluation/`) | v1, results in `evaluation/RESULTS.md` |
+| PR ingestion, RAG indexer and retriever | v1 |
+| Checks: missing tests, possible reuse, hot-path smells | v1 |
+| Evidence aggregator and deterministic report | v1 |
+| Pipeline entry point (`main.py`), Streamlit app (`app.py`) | v1 |
+| Evaluation on real PRs (`evaluation/`) | v1 and v2, results in `evaluation/RESULTS.md` |
+| Agent: loop, read-only tools, three agent checks (`src/agent/`) | v2, opt-in, evaluated |
+| LangGraph version of the loop, trace viewer | v2, tested equivalent to the loop |
+| GitHub Action (label-triggered review comment) | v2, tried on one real PR |
+| Airflow nightly job | v2, example; loads in Airflow 3, not scheduled |
 
 ## Known limitations
 
 - Python only: PRs that change no Python source files are skipped.
-- The reuse check needs the repository indexed first, and the index reflects the code at the time it was built.
-- Measured on a small real-PR set (see Evaluation): the reuse and smell checks have too few positive cases to rate, and the reuse check missed most expected duplicates.
-- The smell check's quality gate does not catch every hedged finding, and test-infrastructure files can draw "not tested" findings. Both are v2 items.
+- The reuse check needs the repository indexed first, and the index reflects the code at the time it was built. The GitHub Action therefore skips it.
+- Evaluated on small real-PR sets: reuse and smell have too few positive cases to rate, and the smell check produced no valid finding on sealed runs.
+- The agent is slower and costlier than v1 (about 23k tokens and 40 to 70 seconds per PR on a free hosted model), helps only with a capable model, and is not wired into the app or the Action.
+- The smell check's quality gate does not catch every hedged finding, and test-infrastructure files can draw "not tested" findings.
 - Findings are leads for a human reviewer, not verdicts. Each one quotes the line it is based on so it can be checked quickly.
 
 ---

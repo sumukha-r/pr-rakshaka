@@ -9,8 +9,8 @@ data/raw/
 data/
 evaluation/runs
 evaluation/candidates2.csv
+evaluation/judgements.csv
+evaluation/labels/
 evaluation/skipped.txt
 evaluation/unreachable.txt
-evaluation/judgements.csv
-evaluation/labels
 *.ipynb_checkpoints
